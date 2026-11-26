@@ -2,7 +2,9 @@ package soulbits
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/harmony-ai-solutions/soulbits-api-client-go/gen"
 )
@@ -128,8 +130,13 @@ func (c *Client) AppleSignInWeb(ctx context.Context, code, redirectURI string) (
 // ---------------------------------------------------------------------------
 
 // Me returns the current user's profile.
+//
+// The response includes the phase-09.3 additions — Username, Bio, and
+// TouAcceptedAt. TouAcceptedAt is nil until the Terms of Use are accepted, which
+// is the signal the app uses to open the ToU sheet proactively rather than
+// waiting for a 403 tou_acceptance_required from the first post.
 func (c *Client) Me(ctx context.Context) (*gen.UserProfile, error) {
-	resp, err := c.cloudGen.GetV1AuthMeWithResponse(ctx)
+	resp, err := c.cloudGen.GetMeWithResponse(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("me request: %w", err)
 	}
@@ -137,13 +144,129 @@ func (c *Client) Me(ctx context.Context) (*gen.UserProfile, error) {
 }
 
 // UpdateProfile updates the current user's profile (only display_name is mutable).
+//
+// Deprecated for identity edits: use UpdateMe, which can carry username and bio
+// in ONE all-or-nothing PATCH. This helper is retained because display_name-only
+// updates are the common case and it keeps callers that predate phase 09.3
+// compiling unchanged.
 func (c *Client) UpdateProfile(ctx context.Context, displayName string) (*gen.UserProfile, error) {
-	body := gen.PatchV1AuthMeJSONRequestBody(gen.PatchV1AuthMeJSONBody{DisplayName: displayName})
-	resp, err := c.cloudGen.PatchV1AuthMeWithResponse(ctx, body)
+	return c.UpdateMe(ctx, gen.UpdateMeJSONBody{DisplayName: &displayName})
+}
+
+// UpdateMe edits the caller's identity in one all-or-nothing PATCH.
+//
+// POINTER SEMANTICS: a nil field is UNCHANGED. A form editing only the display
+// name must not send a handle it did not touch.
+//
+// All-or-nothing: a taken handle, an over-long bio, or a classifier flag leaves
+// EVERY typed value unsaved and one field to fix — never a partial write.
+//
+// AvatarURL is deliberately NOT exposed here. That write path is retired and
+// supplying it is 400 avatar_url_not_accepted; use UploadAvatar. The field stays
+// present on gen.UpdateMeJSONBody only so an old client's body decodes.
+//
+// Errors carry the social plane's errCode values — username_invalid,
+// username_reserved, username_taken (409), bio_too_long, rename_cooldown (429,
+// with the SERVER-computed until instant — never start a client timer),
+// content_rejected (422), moderation_unavailable (503), social_banned (403, the
+// D-SOC-17 freeze) and profile_edit_unavailable (503, ban state unreadable and
+// therefore retryable).
+func (c *Client) UpdateMe(ctx context.Context, body gen.UpdateMeJSONBody) (*gen.UserProfile, error) {
+	resp, err := c.cloudGen.UpdateMeWithResponse(ctx, gen.UpdateMeJSONRequestBody(body))
 	if err != nil {
 		return nil, fmt.Errorf("update profile request: %w", err)
 	}
 	return checkOK(resp.JSON200, resp.Body, resp.HTTPResponse)
+}
+
+// UploadAvatar stores a new profile picture from a base64 data URL.
+//
+// The declared MIME type is NOT trusted: the server sniffs the bytes against a
+// configured allow-list. Over the size cap is 413 avatar_too_large; a sniffed
+// type outside it is 415 avatar_unsupported_type; storage or CDN unconfigured
+// is 503 avatar_unavailable.
+//
+// The response carries the SERVED url — the value now in users.avatar_url — so
+// no second request is needed to render it.
+//
+// Also covered by the D-SOC-17 freeze: 403 social_banned while paused.
+func (c *Client) UploadAvatar(ctx context.Context, imageDataURL string) (*gen.AvatarUploadResponse, error) {
+	resp, err := c.cloudGen.UploadAvatarWithResponse(ctx, gen.UploadAvatarJSONRequestBody(
+		gen.AvatarUploadRequest{ImageDataUrl: imageDataURL},
+	))
+	if err != nil {
+		return nil, fmt.Errorf("avatar upload request: %w", err)
+	}
+	return checkOK(resp.JSON200, resp.Body, resp.HTTPResponse)
+}
+
+// AcceptTermsOfUse records the caller's Terms-of-Use acceptance.
+//
+// NO BODY: the acceptance is a fact about the authenticated caller, not a
+// payload — there is no version to store, no signature to capture, and no field
+// a client could get wrong.
+//
+// Idempotent, and the FIRST acceptance instant is preserved on a repeat call
+// because that date is the legal record. Answers 204 with no body.
+//
+// Not subject to the D-SOC-17 ban freeze: acceptance is the REMEDY for the state
+// that blocks posting, and freezing it would trap the user in a loop.
+func (c *Client) AcceptTermsOfUse(ctx context.Context) error {
+	resp, err := c.cloudGen.AcceptTermsOfUseWithResponse(ctx)
+	if err != nil {
+		return fmt.Errorf("terms-of-use acceptance request: %w", err)
+	}
+	if resp.HTTPResponse == nil {
+		return errors.New("terms-of-use acceptance: empty response")
+	}
+	if resp.HTTPResponse.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	// Any other status with no modeled body still needs to surface its error
+	// envelope rather than returning nil.
+	_, err = checkOK[struct{}](nil, resp.Body, resp.HTTPResponse)
+	return err
+}
+
+// DeleteAvatar removes the caller's profile picture.
+//
+// The stored object is purged (every version) and `users.avatar_url` is reset
+// to the empty string. Removal is its OWN operation because `avatar_url` is a
+// RETIRED write on UpdateMe: that retirement is what makes a caller-chosen
+// avatar URL impossible, and it also closed the only path that could unset the
+// field. This endpoint is the answer — the column is only ever CLEARED here,
+// never set to a caller-supplied value, so the property holds.
+//
+// NO BODY, NO TARGET ID: a caller can only ever remove its own picture. That is
+// not a validation but an absence of input, so it cannot be aimed elsewhere.
+//
+// IDEMPOTENT: answers 204 when a picture is set AND when none is, so a retried
+// or double-fired removal never surfaces as a failure.
+//
+// ORDERING IS PURGE-THEN-CLEAR, the inverse of the upload, for the same reason:
+// clearing first would leave bytes fetchable from a public-read URL with nothing
+// pointing at them. A purge failure therefore leaves the row untouched and the
+// request retryable — on a 503 the avatar is still set, so a caller must not
+// render "removed".
+//
+// The D-SOC-17 freeze covers this endpoint exactly as it covers the upload: a
+// banned caller gets 403 `social_banned`, or the retryable 503
+// `profile_edit_unavailable` when the ban state cannot be read.
+func (c *Client) DeleteAvatar(ctx context.Context) error {
+	resp, err := c.cloudGen.DeleteAvatarWithResponse(ctx)
+	if err != nil {
+		return fmt.Errorf("avatar removal request: %w", err)
+	}
+	if resp.HTTPResponse == nil {
+		return errors.New("avatar removal: empty response")
+	}
+	if resp.HTTPResponse.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	// Any other status with no modeled body still needs to surface its error
+	// envelope rather than returning nil.
+	_, err = checkOK[struct{}](nil, resp.Body, resp.HTTPResponse)
+	return err
 }
 
 // ChangePassword changes the current user's password. Writes a Valkey cutoff
