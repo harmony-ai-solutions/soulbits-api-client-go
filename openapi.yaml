@@ -2059,8 +2059,15 @@ components:
         `payloadVersion` is the version this entry was ACQUIRED at; the presign
         path resolves the object from this value, never from the listing's live
         `payload_version`.
+
+        `listingStatus` and `listingRemoved` project the SOURCE LISTING's state
+        onto the buyer's entry so the client's buyer-side "Removed from Market"
+        label has data to render (ECO-17). They are distinct on purpose:
+        `listingStatus` is the raw status, while `listingRemoved` is the money
+        policy — true ONLY for a moderation takedown, never for a creator
+        self-delist and never for a hidden library entry.
       required:
-        [entryId, listingId, kind, listingKind, title, pricePaid, payloadVersion, acquiredAt]
+        [entryId, listingId, kind, listingKind, title, pricePaid, payloadVersion, acquiredAt, listingStatus, listingRemoved]
       properties:
         entryId:
           type: string
@@ -2085,6 +2092,24 @@ components:
         acquiredAt:
           type: string
           description: RFC 3339 UTC string.
+        listingStatus:
+          type: string
+          description: |
+            The source listing's current status. One of `active`, `pending`,
+            `removed` — the migration 000047 vocabulary. Never `hidden`: hiding
+            is local state on the ownership row (`hidden_at`), and a hidden entry
+            never reaches this response at all.
+          enum: [active, pending, removed]
+        listingRemoved:
+          type: boolean
+          description: |
+            True ONLY when the listing was removed by MODERATION, which is the
+            sole case the buyer-side punitive "Removed from Market" label may
+            appear for (ECO-08 / D-ECO-10). False for a creator self-delist
+            (status `removed` with no moderation reason) and always false for an
+            ordinary active or pending listing. Always present, never omitted, so
+            a client can rely on `listingRemoved === true` being the only removed
+            signal.
 
     LibraryRemovalResult:
       type: object

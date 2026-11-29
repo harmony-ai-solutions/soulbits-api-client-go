@@ -806,6 +806,27 @@ func (e OutputOptionsFormat) Valid() bool {
 	}
 }
 
+// Defines values for OwnedLibraryEntryListingStatus.
+const (
+	OwnedLibraryEntryListingStatusActive  OwnedLibraryEntryListingStatus = "active"
+	OwnedLibraryEntryListingStatusPending OwnedLibraryEntryListingStatus = "pending"
+	OwnedLibraryEntryListingStatusRemoved OwnedLibraryEntryListingStatus = "removed"
+)
+
+// Valid indicates whether the value is a known member of the OwnedLibraryEntryListingStatus enum.
+func (e OwnedLibraryEntryListingStatus) Valid() bool {
+	switch e {
+	case OwnedLibraryEntryListingStatusActive:
+		return true
+	case OwnedLibraryEntryListingStatusPending:
+		return true
+	case OwnedLibraryEntryListingStatusRemoved:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PublishListingDraftPreviewImageMime.
 const (
 	PublishListingDraftPreviewImageMimeImagejpeg PublishListingDraftPreviewImageMime = "image/jpeg"
@@ -2572,6 +2593,13 @@ type OutputOptionsFormat string
 // `payloadVersion` is the version this entry was ACQUIRED at; the presign
 // path resolves the object from this value, never from the listing's live
 // `payload_version`.
+//
+// `listingStatus` and `listingRemoved` project the SOURCE LISTING's state
+// onto the buyer's entry so the client's buyer-side "Removed from Market"
+// label has data to render (ECO-17). They are distinct on purpose:
+// `listingStatus` is the raw status, while `listingRemoved` is the money
+// policy — true ONLY for a moderation takedown, never for a creator
+// self-delist and never for a hidden library entry.
 type OwnedLibraryEntry struct {
 	// AcquiredAt RFC 3339 UTC string.
 	AcquiredAt string `json:"acquiredAt"`
@@ -2590,14 +2618,35 @@ type OwnedLibraryEntry struct {
 	// ListingKind The six-kind content taxonomy. Server-side this is a REGISTRY
 	// (`kindRegistry` in handlers/kinds.go), not a scattered switch, so a new
 	// kind is added in one place and becomes filterable everywhere.
-	ListingKind    MarketplaceKind `json:"listingKind"`
-	PayloadVersion int             `json:"payloadVersion"`
+	ListingKind MarketplaceKind `json:"listingKind"`
+
+	// ListingRemoved True ONLY when the listing was removed by MODERATION, which is the
+	// sole case the buyer-side punitive "Removed from Market" label may
+	// appear for (ECO-08 / D-ECO-10). False for a creator self-delist
+	// (status `removed` with no moderation reason) and always false for an
+	// ordinary active or pending listing. Always present, never omitted, so
+	// a client can rely on `listingRemoved === true` being the only removed
+	// signal.
+	ListingRemoved bool `json:"listingRemoved"`
+
+	// ListingStatus The source listing's current status. One of `active`, `pending`,
+	// `removed` — the migration 000047 vocabulary. Never `hidden`: hiding
+	// is local state on the ownership row (`hidden_at`), and a hidden entry
+	// never reaches this response at all.
+	ListingStatus  OwnedLibraryEntryListingStatus `json:"listingStatus"`
+	PayloadVersion int                            `json:"payloadVersion"`
 
 	// PreviewImageUrl Absent when the listing has no preview image.
 	PreviewImageUrl *string `json:"previewImageUrl,omitempty"`
 	PricePaid       int     `json:"pricePaid"`
 	Title           string  `json:"title"`
 }
+
+// OwnedLibraryEntryListingStatus The source listing's current status. One of `active`, `pending`,
+// `removed` — the migration 000047 vocabulary. Never `hidden`: hiding
+// is local state on the ownership row (`hidden_at`), and a hidden entry
+// never reaches this response at all.
+type OwnedLibraryEntryListingStatus string
 
 // PreProcessingFilters Filters applied before synthesis/conversion. Each filter is itself an AudioConversionRequest-shaped opaque object (recursive filter chain).
 type PreProcessingFilters = []map[string]interface{}
