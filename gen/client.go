@@ -827,6 +827,39 @@ func (e OwnedLibraryEntryListingStatus) Valid() bool {
 	}
 }
 
+// Defines values for PaymentOrderStatus.
+const (
+	PaymentOrderStatusConfirming  PaymentOrderStatus = "confirming"
+	PaymentOrderStatusExpired     PaymentOrderStatus = "expired"
+	PaymentOrderStatusFailed      PaymentOrderStatus = "failed"
+	PaymentOrderStatusPaid        PaymentOrderStatus = "paid"
+	PaymentOrderStatusPending     PaymentOrderStatus = "pending"
+	PaymentOrderStatusRefunded    PaymentOrderStatus = "refunded"
+	PaymentOrderStatusUnderReview PaymentOrderStatus = "under_review"
+)
+
+// Valid indicates whether the value is a known member of the PaymentOrderStatus enum.
+func (e PaymentOrderStatus) Valid() bool {
+	switch e {
+	case PaymentOrderStatusConfirming:
+		return true
+	case PaymentOrderStatusExpired:
+		return true
+	case PaymentOrderStatusFailed:
+		return true
+	case PaymentOrderStatusPaid:
+		return true
+	case PaymentOrderStatusPending:
+		return true
+	case PaymentOrderStatusRefunded:
+		return true
+	case PaymentOrderStatusUnderReview:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PublishListingDraftPreviewImageMime.
 const (
 	PublishListingDraftPreviewImageMimeImagejpeg PublishListingDraftPreviewImageMime = "image/jpeg"
@@ -1121,6 +1154,39 @@ func (e DiscoverMarketplaceListingsParamsSort) Valid() bool {
 	case Price:
 		return true
 	case Recent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListPaymentOrdersParamsStatus.
+const (
+	ListPaymentOrdersParamsStatusConfirming  ListPaymentOrdersParamsStatus = "confirming"
+	ListPaymentOrdersParamsStatusExpired     ListPaymentOrdersParamsStatus = "expired"
+	ListPaymentOrdersParamsStatusFailed      ListPaymentOrdersParamsStatus = "failed"
+	ListPaymentOrdersParamsStatusPaid        ListPaymentOrdersParamsStatus = "paid"
+	ListPaymentOrdersParamsStatusPending     ListPaymentOrdersParamsStatus = "pending"
+	ListPaymentOrdersParamsStatusRefunded    ListPaymentOrdersParamsStatus = "refunded"
+	ListPaymentOrdersParamsStatusUnderReview ListPaymentOrdersParamsStatus = "under_review"
+)
+
+// Valid indicates whether the value is a known member of the ListPaymentOrdersParamsStatus enum.
+func (e ListPaymentOrdersParamsStatus) Valid() bool {
+	switch e {
+	case ListPaymentOrdersParamsStatusConfirming:
+		return true
+	case ListPaymentOrdersParamsStatusExpired:
+		return true
+	case ListPaymentOrdersParamsStatusFailed:
+		return true
+	case ListPaymentOrdersParamsStatusPaid:
+		return true
+	case ListPaymentOrdersParamsStatusPending:
+		return true
+	case ListPaymentOrdersParamsStatusRefunded:
+		return true
+	case ListPaymentOrdersParamsStatusUnderReview:
 		return true
 	default:
 		return false
@@ -1977,6 +2043,29 @@ type LibraryRemovalResult struct {
 	Ok                 bool               `json:"ok"`
 }
 
+// LibraryUpdateResult 200 body of `POST /v1/marketplace/library/{entryId}/update` (Option D).
+// Describes the state AFTER the request, whether or not the version moved,
+// so a client that re-renders from this body needs no second read.
+//
+// It carries no price, no date and no balance: an update moves no money and
+// changes no purchase economics.
+type LibraryUpdateResult struct {
+	// EntryId The ownership row id.
+	EntryId openapi_types.UUID `json:"entryId"`
+
+	// LatestAvailableVersion The newest approved version, `max(served_version, payloadVersion)`.
+	// Never lower than `payloadVersion`.
+	LatestAvailableVersion int `json:"latestAvailableVersion"`
+
+	// PayloadVersion The version the buyer NOW holds.
+	PayloadVersion int `json:"payloadVersion"`
+
+	// UpdateAvailable False once the caller is current. Also false — with no write — when
+	// they were already current, so a repeat call is a success, not an
+	// error.
+	UpdateAvailable bool `json:"updateAvailable"`
+}
+
 // LinkedIdentity One OAuth sign-in method attached to the account.
 type LinkedIdentity struct {
 	// CreatedAt RFC 3339 timestamp (e.g. `2026-06-28T19:00:00Z`).
@@ -2600,6 +2689,13 @@ type OutputOptionsFormat string
 // `listingStatus` is the raw status, while `listingRemoved` is the money
 // policy — true ONLY for a moderation takedown, never for a creator
 // self-delist and never for a hidden library entry.
+//
+// `latestAvailableVersion` / `updateAvailable` are the OPT-IN UPDATE offer
+// (Option D). The buyer keeps `payloadVersion` by default; `updateAvailable`
+// being true is only an OFFER, and nothing moves until the client calls
+// `POST /v1/marketplace/library/{entryId}/update`. The target is the
+// moderator-approved `served_version`, never the creator's possibly
+// unreviewed `payload_version`.
 type OwnedLibraryEntry struct {
 	// AcquiredAt RFC 3339 UTC string.
 	AcquiredAt string `json:"acquiredAt"`
@@ -2612,8 +2708,15 @@ type OwnedLibraryEntry struct {
 
 	// Kind DERIVED, not stored: `own` wins over price (the caller is the creator),
 	// then `purchase` when pricePaid > 0, else `free`.
-	Kind      LibraryEntryKind   `json:"kind"`
-	ListingId openapi_types.UUID `json:"listingId"`
+	Kind LibraryEntryKind `json:"kind"`
+
+	// LatestAvailableVersion The newest MODERATOR-APPROVED version this entry could move to:
+	// `max(served_version, payloadVersion)`. Never lower than
+	// `payloadVersion`, so a client can never render a downgrade as an
+	// update. Derived from the listing's `served_version` — NOT from
+	// `payload_version`, which may be pending or rejected.
+	LatestAvailableVersion int                `json:"latestAvailableVersion"`
+	ListingId              openapi_types.UUID `json:"listingId"`
 
 	// ListingKind The six-kind content taxonomy. Server-side this is a REGISTRY
 	// (`kindRegistry` in handlers/kinds.go), not a scattered switch, so a new
@@ -2633,13 +2736,24 @@ type OwnedLibraryEntry struct {
 	// `removed` — the migration 000047 vocabulary. Never `hidden`: hiding
 	// is local state on the ownership row (`hidden_at`), and a hidden entry
 	// never reaches this response at all.
-	ListingStatus  OwnedLibraryEntryListingStatus `json:"listingStatus"`
-	PayloadVersion int                            `json:"payloadVersion"`
+	ListingStatus OwnedLibraryEntryListingStatus `json:"listingStatus"`
+
+	// PayloadVersion The version this entry currently HOLDS (the ownership row's
+	// `payload_version_acquired`). Frozen at purchase; it advances ONLY
+	// when the buyer explicitly opts in via the update endpoint.
+	PayloadVersion int `json:"payloadVersion"`
 
 	// PreviewImageUrl Absent when the listing has no preview image.
 	PreviewImageUrl *string `json:"previewImageUrl,omitempty"`
 	PricePaid       int     `json:"pricePaid"`
 	Title           string  `json:"title"`
+
+	// UpdateAvailable True ONLY when a newer approved version exists
+	// (`served_version > payload_version_acquired`). An OFFER, not an
+	// action: nothing changes until the buyer calls
+	// `POST /v1/marketplace/library/{entryId}/update`. Always present, so
+	// `=== true` is a sound test.
+	UpdateAvailable bool `json:"updateAvailable"`
 }
 
 // OwnedLibraryEntryListingStatus The source listing's current status. One of `active`, `pending`,
@@ -2647,6 +2761,80 @@ type OwnedLibraryEntry struct {
 // is local state on the ownership row (`hidden_at`), and a hidden entry
 // never reaches this response at all.
 type OwnedLibraryEntryListingStatus string
+
+// PaymentOrder ONE order, as reported by both `GET /v1/payments/orders/{ref}` and each
+// element of `GET /v1/payments/orders`.
+//
+// THIS IS THE ONLY ORDER SHAPE. The single read and the list read share one
+// Go projection (`orderResponseFromRecord`), so they cannot drift; this
+// schema exists as the single documented contract those two reads emit.
+// Servers must not fork it per endpoint.
+//
+// Ordering of any LIST of these is `created_at DESC, id DESC`, newest
+// first. `expired` orders are included — a lapsed order is the input to the
+// wallet's Re-checkout affordance, not something a "cleanup" may hide.
+type PaymentOrder struct {
+	// EurCents The price charged, in euro cents, as recorded on the order row. It is
+	// the catalog price at checkout time, never a client-supplied amount
+	// (T-09-04-03).
+	EurCents int64 `json:"eurCents"`
+
+	// ExpiresAt The hosted checkout's expiry. Absent when the provider issued none.
+	// This is a checkout expiry, NOT a coin expiry (D-PAY-04).
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+
+	// OrderRef The provider-side order reference. CoinGate order id, LemonSqueezy
+	// order id, Play orderId, Apple transactionId.
+	OrderRef string `json:"orderRef"`
+
+	// PayAmount The crypto amount the provider quoted, as a STRING so precision is
+	// preserved. Absent on fiat-only orders.
+	PayAmount *string `json:"payAmount,omitempty"`
+
+	// PayCurrency Crypto currency code (e.g. `BTC`). Absent on fiat-only orders.
+	PayCurrency *string `json:"payCurrency,omitempty"`
+
+	// ProductId The catalog product id this order was created for.
+	ProductId string `json:"productId"`
+
+	// Provider The provider that sold (or is selling) this order.
+	Provider string `json:"provider"`
+
+	// Status The order lifecycle. Only `paid` means the money is in; `confirming`
+	// is explicitly not a grant, and `expired` is terminal but still
+	// re-checkout-able (D-PAY-18).
+	Status PaymentOrderStatus `json:"status"`
+}
+
+// PaymentOrderStatus The order lifecycle. Only `paid` means the money is in; `confirming`
+// is explicitly not a grant, and `expired` is terminal but still
+// re-checkout-able (D-PAY-18).
+type PaymentOrderStatus string
+
+// PaymentOrdersPage Body of `GET /v1/payments/orders` — one keyset page of the caller's
+// orders, plus the cursor for the next page.
+//
+// OWNER-SCOPED: the list is resolved from the PASETO-validated user id. No
+// `user_id` parameter exists, and one supplied anyway is ignored.
+//
+// An account with no orders gets `{"orders": [], "nextCursor": null}` —
+// never a 404 and never `orders: null`. "You have not bought anything yet"
+// is a valid displayable state.
+type PaymentOrdersPage struct {
+	// NextCursor Opaque cursor for the next page, or `null` when the list is
+	// exhausted.
+	//
+	// `null` is emitted EXACTLY when no further row exists (the
+	// notifications/social envelope convention), so the client stops on
+	// `null` rather than on a short page. Pass it back as the `cursor`
+	// query parameter; do not parse or construct one. A cursor this service
+	// did not mint is rejected as a `400`, never treated as page 1.
+	NextCursor *string `json:"nextCursor"`
+
+	// Orders The page of orders, newest first (`created_at DESC, id DESC`). Always
+	// an array, never null, so the client can map over it unguarded.
+	Orders []PaymentOrder `json:"orders"`
+}
 
 // PreProcessingFilters Filters applied before synthesis/conversion. Each filter is itself an AudioConversionRequest-shaped opaque object (recursive filter chain).
 type PreProcessingFilters = []map[string]interface{}
@@ -4532,6 +4720,31 @@ type PurchaseCoinSubscriptionParams struct {
 	// 400.
 	XIdempotencyKey openapi_types.UUID `json:"X-Idempotency-Key"`
 }
+
+// ListPaymentOrdersParams defines parameters for ListPaymentOrders.
+type ListPaymentOrdersParams struct {
+	// Limit Page size. Defaults to 20 and is bounded to 1..100.
+	//
+	// OUT OF RANGE IS REJECTED (400 `invalid_limit`), not clamped: unlike
+	// the wallet history read, a client asking for `0` or `101` is
+	// confused, and silently substituting a number makes that invisible.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The opaque `nextCursor` from a previous page. Omit for the first page.
+	//
+	// An unparseable cursor is a `400 invalid_cursor` rather than a silent
+	// restart from page 1 — a silent restart would show page 1 forever while
+	// looking like duplicated data.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Status Optional single-value filter. Any other value is a `400
+	// invalid_status`: an unknown status can never match a row, so a 200
+	// with an empty list would read as "you have no orders".
+	Status *ListPaymentOrdersParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+}
+
+// ListPaymentOrdersParamsStatus defines parameters for ListPaymentOrders.
+type ListPaymentOrdersParamsStatus string
 
 // GetSocialPostsParams defines parameters for GetSocialPosts.
 type GetSocialPostsParams struct {
@@ -9212,6 +9425,33 @@ type ClientInterface interface {
 	// Corresponds with DELETE /v1/marketplace/library/{entryId} (the `RemoveMarketplaceLibraryEntry` operationId).
 	RemoveMarketplaceLibraryEntry(ctx context.Context, entryId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UpdateMarketplaceLibraryEntry Opt in to the newest approved version of owned content
+	//
+	// The buyer's EXPLICIT opt-in to the newest MODERATOR-APPROVED version of
+	// content they already own (Option D). Their `payloadVersion` is frozen at
+	// purchase by default; calling this advances it to the listing's
+	// `served_version` — the version a moderator approved.
+	//
+	// THIS IS NOT A PURCHASE. No coins move, no ledger row is written, and
+	// `pricePaid`, `acquiredAt`, `source` and `hiddenAt` are unchanged. It is a
+	// receipt annotation: "give me the newest approved copy of what I already
+	// own", free.
+	//
+	// The target is `served_version`, NEVER `payloadVersion` — the latter is
+	// what the creator last uploaded and may be pending review or rejected.
+	//
+	// Idempotent and forward-only: calling it when already current returns 200
+	// with `updateAvailable: false` and writes nothing; it can never move the
+	// buyer to an older version. A removed or delisted listing can still be
+	// updated, because the buyer already owns the content.
+	//
+	// Statuses: unknown id → 404; somebody else's entry → 403 (the row exists
+	// and the caller is authenticated, so the request is forbidden rather than
+	// fictional).
+	//
+	// Corresponds with POST /v1/marketplace/library/{entryId}/update (the `UpdateMarketplaceLibraryEntry` operationId).
+	UpdateMarketplaceLibraryEntry(ctx context.Context, entryId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// DiscoverMarketplaceListings Browse the public marketplace catalog
 	//
 	// The public catalog feed (MKT-07/MKT-14). One paginated endpoint — the
@@ -9560,6 +9800,56 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /v1/payments/coin-subs (the `PurchaseCoinSubscription` operationId).
 	PurchaseCoinSubscription(ctx context.Context, params *PurchaseCoinSubscriptionParams, body PurchaseCoinSubscriptionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListPaymentOrders List the caller's orders
+	//
+	// One keyset page of the authenticated caller's orders, newest first.
+	//
+	// THE SERVER OWNS ORDER HISTORY. Before this endpoint the only order read
+	// was the single-order path below, which requires already knowing the ref
+	// — so a browser had to remember every ref in `localStorage` and re-fetch
+	// them one at a time. That meant a new device saw no history at all, and
+	// clearing site data lost pending orders the user had actually paid for.
+	// This read removes that failure mode: the list comes from the account,
+	// not from the browser.
+	//
+	// OWNER-SCOPED. The list is resolved from the PASETO-validated user id and
+	// there is no `user_id` parameter (T-09-04-04). A cursor minted while
+	// looking at another account is meaningless: the query is scoped by
+	// `user_id`, so it can only page through the caller's own rows.
+	//
+	// ORDERING IS DETERMINISTIC: `created_at DESC, id DESC`. The `id` tiebreak
+	// is not decoration — two orders can share a timestamp, and without a total
+	// order two pages of this read could return the same row twice while
+	// skipping another.
+	//
+	// `expired` orders ARE included. A lapsed order is the input to the wallet's
+	// Re-checkout action, so filtering it out would silently remove the only
+	// retry path for a purchase the user intended to make.
+	//
+	// Each element is the SAME `PaymentOrder` projection the single-order read
+	// emits — one schema, no fork — so the two reads can never disagree.
+	//
+	// Corresponds with GET /v1/payments/orders (the `ListPaymentOrders` operationId).
+	ListPaymentOrders(ctx context.Context, params *ListPaymentOrdersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetPaymentOrder Read one order's state
+	//
+	// The state of ONE order, scoped to the authenticated owner.
+	//
+	// This is the ONLY source of truth about whether a payment succeeded: a
+	// provider return URL carrying "success" is a hint to start polling, never
+	// evidence of payment (T-09-10-02).
+	//
+	// A ref belonging to another user answers `404`, not `403`, so the response
+	// does not confirm existence (T-09-04-04). An unknown ref answers `404` for
+	// the same reason — the two are deliberately indistinguishable.
+	//
+	// The response is one `PaymentOrder` — the SAME schema every element of the
+	// list read takes. To page through history, use `GET /v1/payments/orders`.
+	//
+	// Corresponds with GET /v1/payments/orders/{ref} (the `GetPaymentOrder` operationId).
+	GetPaymentOrder(ctx context.Context, ref string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListPaymentsProducts List the active product catalog
 	//
@@ -13717,6 +14007,43 @@ func (c *Client) RemoveMarketplaceLibraryEntry(ctx context.Context, entryId open
 	return c.Client.Do(req)
 }
 
+// UpdateMarketplaceLibraryEntry Opt in to the newest approved version of owned content
+//
+// The buyer's EXPLICIT opt-in to the newest MODERATOR-APPROVED version of
+// content they already own (Option D). Their `payloadVersion` is frozen at
+// purchase by default; calling this advances it to the listing's
+// `served_version` — the version a moderator approved.
+//
+// THIS IS NOT A PURCHASE. No coins move, no ledger row is written, and
+// `pricePaid`, `acquiredAt`, `source` and `hiddenAt` are unchanged. It is a
+// receipt annotation: "give me the newest approved copy of what I already
+// own", free.
+//
+// The target is `served_version`, NEVER `payloadVersion` — the latter is
+// what the creator last uploaded and may be pending review or rejected.
+//
+// Idempotent and forward-only: calling it when already current returns 200
+// with `updateAvailable: false` and writes nothing; it can never move the
+// buyer to an older version. A removed or delisted listing can still be
+// updated, because the buyer already owns the content.
+//
+// Statuses: unknown id → 404; somebody else's entry → 403 (the row exists
+// and the caller is authenticated, so the request is forbidden rather than
+// fictional).
+//
+// Corresponds with POST /v1/marketplace/library/{entryId}/update (the `UpdateMarketplaceLibraryEntry` operationId).
+func (c *Client) UpdateMarketplaceLibraryEntry(ctx context.Context, entryId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateMarketplaceLibraryEntryRequest(c.Server, entryId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // DiscoverMarketplaceListings Browse the public marketplace catalog
 //
 // The public catalog feed (MKT-07/MKT-14). One paginated endpoint — the
@@ -14256,6 +14583,76 @@ func (c *Client) PurchaseCoinSubscriptionWithBody(ctx context.Context, params *P
 // Corresponds with POST /v1/payments/coin-subs (the `PurchaseCoinSubscription` operationId).
 func (c *Client) PurchaseCoinSubscription(ctx context.Context, params *PurchaseCoinSubscriptionParams, body PurchaseCoinSubscriptionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPurchaseCoinSubscriptionRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListPaymentOrders List the caller's orders
+//
+// One keyset page of the authenticated caller's orders, newest first.
+//
+// THE SERVER OWNS ORDER HISTORY. Before this endpoint the only order read
+// was the single-order path below, which requires already knowing the ref
+// — so a browser had to remember every ref in `localStorage` and re-fetch
+// them one at a time. That meant a new device saw no history at all, and
+// clearing site data lost pending orders the user had actually paid for.
+// This read removes that failure mode: the list comes from the account,
+// not from the browser.
+//
+// OWNER-SCOPED. The list is resolved from the PASETO-validated user id and
+// there is no `user_id` parameter (T-09-04-04). A cursor minted while
+// looking at another account is meaningless: the query is scoped by
+// `user_id`, so it can only page through the caller's own rows.
+//
+// ORDERING IS DETERMINISTIC: `created_at DESC, id DESC`. The `id` tiebreak
+// is not decoration — two orders can share a timestamp, and without a total
+// order two pages of this read could return the same row twice while
+// skipping another.
+//
+// `expired` orders ARE included. A lapsed order is the input to the wallet's
+// Re-checkout action, so filtering it out would silently remove the only
+// retry path for a purchase the user intended to make.
+//
+// Each element is the SAME `PaymentOrder` projection the single-order read
+// emits — one schema, no fork — so the two reads can never disagree.
+//
+// Corresponds with GET /v1/payments/orders (the `ListPaymentOrders` operationId).
+func (c *Client) ListPaymentOrders(ctx context.Context, params *ListPaymentOrdersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListPaymentOrdersRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetPaymentOrder Read one order's state
+//
+// The state of ONE order, scoped to the authenticated owner.
+//
+// This is the ONLY source of truth about whether a payment succeeded: a
+// provider return URL carrying "success" is a hint to start polling, never
+// evidence of payment (T-09-10-02).
+//
+// A ref belonging to another user answers `404`, not `403`, so the response
+// does not confirm existence (T-09-04-04). An unknown ref answers `404` for
+// the same reason — the two are deliberately indistinguishable.
+//
+// The response is one `PaymentOrder` — the SAME schema every element of the
+// list read takes. To page through history, use `GET /v1/payments/orders`.
+//
+// Corresponds with GET /v1/payments/orders/{ref} (the `GetPaymentOrder` operationId).
+func (c *Client) GetPaymentOrder(ctx context.Context, ref string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetPaymentOrderRequest(c.Server, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -19235,6 +19632,40 @@ func NewRemoveMarketplaceLibraryEntryRequest(server string, entryId openapi_type
 	return req, nil
 }
 
+// NewUpdateMarketplaceLibraryEntryRequest constructs an http.Request for the UpdateMarketplaceLibraryEntry method
+func NewUpdateMarketplaceLibraryEntryRequest(server string, entryId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "entryId", entryId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/marketplace/library/%s/update", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewDiscoverMarketplaceListingsRequest constructs an http.Request for the DiscoverMarketplaceListings method
 func NewDiscoverMarketplaceListingsRequest(server string, params *DiscoverMarketplaceListingsParams) (*http.Request, error) {
 	var err error
@@ -19955,6 +20386,118 @@ func NewPurchaseCoinSubscriptionRequestWithBody(server string, params *PurchaseC
 
 		req.Header.Set("X-Idempotency-Key", headerParam0)
 
+	}
+
+	return req, nil
+}
+
+// NewListPaymentOrdersRequest constructs an http.Request for the ListPaymentOrders method
+func NewListPaymentOrdersRequest(server string, params *ListPaymentOrdersParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/payments/orders")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetPaymentOrderRequest constructs an http.Request for the GetPaymentOrder method
+func NewGetPaymentOrderRequest(server string, ref string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "ref", ref, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/payments/orders/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
 	}
 
 	return req, nil
@@ -23662,6 +24205,35 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /v1/marketplace/library/{entryId} (the `RemoveMarketplaceLibraryEntry` operationId).
 	RemoveMarketplaceLibraryEntryWithResponse(ctx context.Context, entryId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RemoveMarketplaceLibraryEntryResp, error)
 
+	// UpdateMarketplaceLibraryEntryWithResponse Opt in to the newest approved version of owned content
+	//
+	// The buyer's EXPLICIT opt-in to the newest MODERATOR-APPROVED version of
+	// content they already own (Option D). Their `payloadVersion` is frozen at
+	// purchase by default; calling this advances it to the listing's
+	// `served_version` — the version a moderator approved.
+	//
+	// THIS IS NOT A PURCHASE. No coins move, no ledger row is written, and
+	// `pricePaid`, `acquiredAt`, `source` and `hiddenAt` are unchanged. It is a
+	// receipt annotation: "give me the newest approved copy of what I already
+	// own", free.
+	//
+	// The target is `served_version`, NEVER `payloadVersion` — the latter is
+	// what the creator last uploaded and may be pending review or rejected.
+	//
+	// Idempotent and forward-only: calling it when already current returns 200
+	// with `updateAvailable: false` and writes nothing; it can never move the
+	// buyer to an older version. A removed or delisted listing can still be
+	// updated, because the buyer already owns the content.
+	//
+	// Statuses: unknown id → 404; somebody else's entry → 403 (the row exists
+	// and the caller is authenticated, so the request is forbidden rather than
+	// fictional).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /v1/marketplace/library/{entryId}/update (the `UpdateMarketplaceLibraryEntry` operationId).
+	UpdateMarketplaceLibraryEntryWithResponse(ctx context.Context, entryId openapi_types.UUID, reqEditors ...RequestEditorFn) (*UpdateMarketplaceLibraryEntryResp, error)
+
 	// DiscoverMarketplaceListingsWithResponse Browse the public marketplace catalog
 	//
 	// The public catalog feed (MKT-07/MKT-14). One paginated endpoint — the
@@ -24038,6 +24610,60 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /v1/payments/coin-subs (the `PurchaseCoinSubscription` operationId).
 	PurchaseCoinSubscriptionWithResponse(ctx context.Context, params *PurchaseCoinSubscriptionParams, body PurchaseCoinSubscriptionJSONRequestBody, reqEditors ...RequestEditorFn) (*PurchaseCoinSubscriptionResp, error)
+
+	// ListPaymentOrdersWithResponse List the caller's orders
+	//
+	// One keyset page of the authenticated caller's orders, newest first.
+	//
+	// THE SERVER OWNS ORDER HISTORY. Before this endpoint the only order read
+	// was the single-order path below, which requires already knowing the ref
+	// — so a browser had to remember every ref in `localStorage` and re-fetch
+	// them one at a time. That meant a new device saw no history at all, and
+	// clearing site data lost pending orders the user had actually paid for.
+	// This read removes that failure mode: the list comes from the account,
+	// not from the browser.
+	//
+	// OWNER-SCOPED. The list is resolved from the PASETO-validated user id and
+	// there is no `user_id` parameter (T-09-04-04). A cursor minted while
+	// looking at another account is meaningless: the query is scoped by
+	// `user_id`, so it can only page through the caller's own rows.
+	//
+	// ORDERING IS DETERMINISTIC: `created_at DESC, id DESC`. The `id` tiebreak
+	// is not decoration — two orders can share a timestamp, and without a total
+	// order two pages of this read could return the same row twice while
+	// skipping another.
+	//
+	// `expired` orders ARE included. A lapsed order is the input to the wallet's
+	// Re-checkout action, so filtering it out would silently remove the only
+	// retry path for a purchase the user intended to make.
+	//
+	// Each element is the SAME `PaymentOrder` projection the single-order read
+	// emits — one schema, no fork — so the two reads can never disagree.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/payments/orders (the `ListPaymentOrders` operationId).
+	ListPaymentOrdersWithResponse(ctx context.Context, params *ListPaymentOrdersParams, reqEditors ...RequestEditorFn) (*ListPaymentOrdersResp, error)
+
+	// GetPaymentOrderWithResponse Read one order's state
+	//
+	// The state of ONE order, scoped to the authenticated owner.
+	//
+	// This is the ONLY source of truth about whether a payment succeeded: a
+	// provider return URL carrying "success" is a hint to start polling, never
+	// evidence of payment (T-09-10-02).
+	//
+	// A ref belonging to another user answers `404`, not `403`, so the response
+	// does not confirm existence (T-09-04-04). An unknown ref answers `404` for
+	// the same reason — the two are deliberately indistinguishable.
+	//
+	// The response is one `PaymentOrder` — the SAME schema every element of the
+	// list read takes. To page through history, use `GET /v1/payments/orders`.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/payments/orders/{ref} (the `GetPaymentOrder` operationId).
+	GetPaymentOrderWithResponse(ctx context.Context, ref string, reqEditors ...RequestEditorFn) (*GetPaymentOrderResp, error)
 
 	// ListPaymentsProductsWithResponse List the active product catalog
 	//
@@ -31493,6 +32119,85 @@ func (r RemoveMarketplaceLibraryEntryResp) ContentType() string {
 	return ""
 }
 
+// UpdateMarketplaceLibraryEntryResp429Headers the declared response headers of an HTTP 429 response for UpdateMarketplaceLibraryEntry
+type UpdateMarketplaceLibraryEntryResp429Headers struct {
+	RetryAfter          *int
+	XRateLimitLimit     *int
+	XRateLimitRemaining *int
+	XRateLimitReset     *int64
+}
+
+type UpdateMarketplaceLibraryEntryResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *LibraryUpdateResult
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RateLimited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *UpdateMarketplaceLibraryEntryResp429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateMarketplaceLibraryEntryResp) GetJSON200() *LibraryUpdateResult {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r UpdateMarketplaceLibraryEntryResp) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r UpdateMarketplaceLibraryEntryResp) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r UpdateMarketplaceLibraryEntryResp) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r UpdateMarketplaceLibraryEntryResp) GetJSON429() *RateLimited {
+	return r.JSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateMarketplaceLibraryEntryResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateMarketplaceLibraryEntryResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateMarketplaceLibraryEntryResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateMarketplaceLibraryEntryResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // DiscoverMarketplaceListingsResp429Headers the declared response headers of an HTTP 429 response for DiscoverMarketplaceListings
 type DiscoverMarketplaceListingsResp429Headers struct {
 	RetryAfter          *int
@@ -32664,6 +33369,150 @@ func (r PurchaseCoinSubscriptionResp) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r PurchaseCoinSubscriptionResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListPaymentOrdersResp429Headers the declared response headers of an HTTP 429 response for ListPaymentOrders
+type ListPaymentOrdersResp429Headers struct {
+	RetryAfter          *int
+	XRateLimitLimit     *int
+	XRateLimitRemaining *int
+	XRateLimitReset     *int64
+}
+
+type ListPaymentOrdersResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PaymentOrdersPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RateLimited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *ListPaymentOrdersResp429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListPaymentOrdersResp) GetJSON200() *PaymentOrdersPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListPaymentOrdersResp) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListPaymentOrdersResp) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r ListPaymentOrdersResp) GetJSON429() *RateLimited {
+	return r.JSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r ListPaymentOrdersResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListPaymentOrdersResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListPaymentOrdersResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListPaymentOrdersResp) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// GetPaymentOrderResp429Headers the declared response headers of an HTTP 429 response for GetPaymentOrder
+type GetPaymentOrderResp429Headers struct {
+	RetryAfter          *int
+	XRateLimitLimit     *int
+	XRateLimitRemaining *int
+	XRateLimitReset     *int64
+}
+
+type GetPaymentOrderResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PaymentOrder
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RateLimited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetPaymentOrderResp429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetPaymentOrderResp) GetJSON200() *PaymentOrder {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r GetPaymentOrderResp) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetPaymentOrderResp) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r GetPaymentOrderResp) GetJSON429() *RateLimited {
+	return r.JSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r GetPaymentOrderResp) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetPaymentOrderResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetPaymentOrderResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetPaymentOrderResp) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -38952,6 +39801,41 @@ func (c *ClientWithResponses) RemoveMarketplaceLibraryEntryWithResponse(ctx cont
 	return ParseRemoveMarketplaceLibraryEntryResp(rsp)
 }
 
+// UpdateMarketplaceLibraryEntryWithResponse Opt in to the newest approved version of owned content
+//
+// The buyer's EXPLICIT opt-in to the newest MODERATOR-APPROVED version of
+// content they already own (Option D). Their `payloadVersion` is frozen at
+// purchase by default; calling this advances it to the listing's
+// `served_version` — the version a moderator approved.
+//
+// THIS IS NOT A PURCHASE. No coins move, no ledger row is written, and
+// `pricePaid`, `acquiredAt`, `source` and `hiddenAt` are unchanged. It is a
+// receipt annotation: "give me the newest approved copy of what I already
+// own", free.
+//
+// The target is `served_version`, NEVER `payloadVersion` — the latter is
+// what the creator last uploaded and may be pending review or rejected.
+//
+// Idempotent and forward-only: calling it when already current returns 200
+// with `updateAvailable: false` and writes nothing; it can never move the
+// buyer to an older version. A removed or delisted listing can still be
+// updated, because the buyer already owns the content.
+//
+// Statuses: unknown id → 404; somebody else's entry → 403 (the row exists
+// and the caller is authenticated, so the request is forbidden rather than
+// fictional).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /v1/marketplace/library/{entryId}/update (the `UpdateMarketplaceLibraryEntry` operationId).
+func (c *ClientWithResponses) UpdateMarketplaceLibraryEntryWithResponse(ctx context.Context, entryId openapi_types.UUID, reqEditors ...RequestEditorFn) (*UpdateMarketplaceLibraryEntryResp, error) {
+	rsp, err := c.UpdateMarketplaceLibraryEntry(ctx, entryId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateMarketplaceLibraryEntryResp(rsp)
+}
+
 // DiscoverMarketplaceListingsWithResponse Browse the public marketplace catalog
 //
 // The public catalog feed (MKT-07/MKT-14). One paginated endpoint — the
@@ -39447,6 +40331,72 @@ func (c *ClientWithResponses) PurchaseCoinSubscriptionWithResponse(ctx context.C
 		return nil, err
 	}
 	return ParsePurchaseCoinSubscriptionResp(rsp)
+}
+
+// ListPaymentOrdersWithResponse List the caller's orders
+//
+// One keyset page of the authenticated caller's orders, newest first.
+//
+// THE SERVER OWNS ORDER HISTORY. Before this endpoint the only order read
+// was the single-order path below, which requires already knowing the ref
+// — so a browser had to remember every ref in `localStorage` and re-fetch
+// them one at a time. That meant a new device saw no history at all, and
+// clearing site data lost pending orders the user had actually paid for.
+// This read removes that failure mode: the list comes from the account,
+// not from the browser.
+//
+// OWNER-SCOPED. The list is resolved from the PASETO-validated user id and
+// there is no `user_id` parameter (T-09-04-04). A cursor minted while
+// looking at another account is meaningless: the query is scoped by
+// `user_id`, so it can only page through the caller's own rows.
+//
+// ORDERING IS DETERMINISTIC: `created_at DESC, id DESC`. The `id` tiebreak
+// is not decoration — two orders can share a timestamp, and without a total
+// order two pages of this read could return the same row twice while
+// skipping another.
+//
+// `expired` orders ARE included. A lapsed order is the input to the wallet's
+// Re-checkout action, so filtering it out would silently remove the only
+// retry path for a purchase the user intended to make.
+//
+// Each element is the SAME `PaymentOrder` projection the single-order read
+// emits — one schema, no fork — so the two reads can never disagree.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/payments/orders (the `ListPaymentOrders` operationId).
+func (c *ClientWithResponses) ListPaymentOrdersWithResponse(ctx context.Context, params *ListPaymentOrdersParams, reqEditors ...RequestEditorFn) (*ListPaymentOrdersResp, error) {
+	rsp, err := c.ListPaymentOrders(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListPaymentOrdersResp(rsp)
+}
+
+// GetPaymentOrderWithResponse Read one order's state
+//
+// The state of ONE order, scoped to the authenticated owner.
+//
+// This is the ONLY source of truth about whether a payment succeeded: a
+// provider return URL carrying "success" is a hint to start polling, never
+// evidence of payment (T-09-10-02).
+//
+// A ref belonging to another user answers `404`, not `403`, so the response
+// does not confirm existence (T-09-04-04). An unknown ref answers `404` for
+// the same reason — the two are deliberately indistinguishable.
+//
+// The response is one `PaymentOrder` — the SAME schema every element of the
+// list read takes. To page through history, use `GET /v1/payments/orders`.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/payments/orders/{ref} (the `GetPaymentOrder` operationId).
+func (c *ClientWithResponses) GetPaymentOrderWithResponse(ctx context.Context, ref string, reqEditors ...RequestEditorFn) (*GetPaymentOrderResp, error) {
+	rsp, err := c.GetPaymentOrder(ctx, ref, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetPaymentOrderResp(rsp)
 }
 
 // ListPaymentsProductsWithResponse List the active product catalog
@@ -46628,6 +47578,94 @@ func ParseRemoveMarketplaceLibraryEntryResp(rsp *http.Response) (*RemoveMarketpl
 	return response, nil
 }
 
+// ParseUpdateMarketplaceLibraryEntryResp parses an HTTP response from a UpdateMarketplaceLibraryEntryWithResponse call
+func ParseUpdateMarketplaceLibraryEntryResp(rsp *http.Response) (*UpdateMarketplaceLibraryEntryResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateMarketplaceLibraryEntryResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LibraryUpdateResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers UpdateMarketplaceLibraryEntryResp429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Limit"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Limit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitLimit = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Reset"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Reset", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitReset = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseDiscoverMarketplaceListingsResp parses an HTTP response from a DiscoverMarketplaceListingsWithResponse call
 func ParseDiscoverMarketplaceListingsResp(rsp *http.Response) (*DiscoverMarketplaceListingsResp, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -47863,6 +48901,168 @@ func ParsePurchaseCoinSubscriptionResp(rsp *http.Response) (*PurchaseCoinSubscri
 		}
 		response.JSON503 = &dest
 
+	}
+
+	return response, nil
+}
+
+// ParseListPaymentOrdersResp parses an HTTP response from a ListPaymentOrdersWithResponse call
+func ParseListPaymentOrdersResp(rsp *http.Response) (*ListPaymentOrdersResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListPaymentOrdersResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PaymentOrdersPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers ListPaymentOrdersResp429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Limit"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Limit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitLimit = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Reset"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Reset", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitReset = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetPaymentOrderResp parses an HTTP response from a GetPaymentOrderWithResponse call
+func ParseGetPaymentOrderResp(rsp *http.Response) (*GetPaymentOrderResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetPaymentOrderResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PaymentOrder
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RateLimited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetPaymentOrderResp429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Limit"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Limit", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitLimit = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Remaining"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Remaining", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitRemaining = &value
+		}
+		if values := rsp.Header.Values("X-RateLimit-Reset"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-RateLimit-Reset", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XRateLimitReset = &value
+		}
+		response.Headers429 = &headers
 	}
 
 	return response, nil

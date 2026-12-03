@@ -2066,8 +2066,15 @@ components:
         `listingStatus` is the raw status, while `listingRemoved` is the money
         policy — true ONLY for a moderation takedown, never for a creator
         self-delist and never for a hidden library entry.
+
+        `latestAvailableVersion` / `updateAvailable` are the OPT-IN UPDATE offer
+        (Option D). The buyer keeps `payloadVersion` by default; `updateAvailable`
+        being true is only an OFFER, and nothing moves until the client calls
+        `POST /v1/marketplace/library/{entryId}/update`. The target is the
+        moderator-approved `served_version`, never the creator's possibly
+        unreviewed `payload_version`.
       required:
-        [entryId, listingId, kind, listingKind, title, pricePaid, payloadVersion, acquiredAt, listingStatus, listingRemoved]
+        [entryId, listingId, kind, listingKind, title, pricePaid, payloadVersion, latestAvailableVersion, updateAvailable, acquiredAt, listingStatus, listingRemoved]
       properties:
         entryId:
           type: string
@@ -2089,6 +2096,26 @@ components:
           type: integer
         payloadVersion:
           type: integer
+          description: |
+            The version this entry currently HOLDS (the ownership row's
+            `payload_version_acquired`). Frozen at purchase; it advances ONLY
+            when the buyer explicitly opts in via the update endpoint.
+        latestAvailableVersion:
+          type: integer
+          description: |
+            The newest MODERATOR-APPROVED version this entry could move to:
+            `max(served_version, payloadVersion)`. Never lower than
+            `payloadVersion`, so a client can never render a downgrade as an
+            update. Derived from the listing's `served_version` — NOT from
+            `payload_version`, which may be pending or rejected.
+        updateAvailable:
+          type: boolean
+          description: |
+            True ONLY when a newer approved version exists
+            (`served_version > payload_version_acquired`). An OFFER, not an
+            action: nothing changes until the buyer calls
+            `POST /v1/marketplace/library/{entryId}/update`. Always present, so
+            `=== true` is a sound test.
         acquiredAt:
           type: string
           description: RFC 3339 UTC string.
@@ -2110,6 +2137,36 @@ components:
             ordinary active or pending listing. Always present, never omitted, so
             a client can rely on `listingRemoved === true` being the only removed
             signal.
+
+    LibraryUpdateResult:
+      type: object
+      description: |
+        200 body of `POST /v1/marketplace/library/{entryId}/update` (Option D).
+        Describes the state AFTER the request, whether or not the version moved,
+        so a client that re-renders from this body needs no second read.
+
+        It carries no price, no date and no balance: an update moves no money and
+        changes no purchase economics.
+      required: [entryId, payloadVersion, latestAvailableVersion, updateAvailable]
+      properties:
+        entryId:
+          type: string
+          format: uuid
+          description: The ownership row id.
+        payloadVersion:
+          type: integer
+          description: The version the buyer NOW holds.
+        latestAvailableVersion:
+          type: integer
+          description: |
+            The newest approved version, `max(served_version, payloadVersion)`.
+            Never lower than `payloadVersion`.
+        updateAvailable:
+          type: boolean
+          description: |
+            False once the caller is current. Also false — with no write — when
+            they were already current, so a repeat call is a success, not an
+            error.
 
     LibraryRemovalResult:
       type: object
@@ -2352,6 +2409,95 @@ components:
           description: |
             Provider ids that can currently sell this product. Always an array,
             never null. The vocabulary is the data's, not this service's (PAY-08).
+
+    PaymentOrder:
+      type: object
+      description: |
+        ONE order, as reported by both `GET /v1/payments/orders/{ref}` and each
+        element of `GET /v1/payments/orders`.
+
+        THIS IS THE ONLY ORDER SHAPE. The single read and the list read share one
+        Go projection (`orderResponseFromRecord`), so they cannot drift; this
+        schema exists as the single documented contract those two reads emit.
+        Servers must not fork it per endpoint.
+
+        Ordering of any LIST of these is `created_at DESC, id DESC`, newest
+        first. `expired` orders are included — a lapsed order is the input to the
+        wallet's Re-checkout affordance, not something a "cleanup" may hide.
+      required: [orderRef, provider, productId, status, eurCents]
+      properties:
+        orderRef:
+          type: string
+          description: |
+            The provider-side order reference. CoinGate order id, LemonSqueezy
+            order id, Play orderId, Apple transactionId.
+        provider:
+          type: string
+          description: The provider that sold (or is selling) this order.
+        productId:
+          type: string
+          description: The catalog product id this order was created for.
+        status:
+          type: string
+          enum: [pending, confirming, paid, failed, expired, under_review, refunded]
+          description: |
+            The order lifecycle. Only `paid` means the money is in; `confirming`
+            is explicitly not a grant, and `expired` is terminal but still
+            re-checkout-able (D-PAY-18).
+        eurCents:
+          type: integer
+          format: int64
+          description: |
+            The price charged, in euro cents, as recorded on the order row. It is
+            the catalog price at checkout time, never a client-supplied amount
+            (T-09-04-03).
+        payAmount:
+          type: string
+          description: |
+            The crypto amount the provider quoted, as a STRING so precision is
+            preserved. Absent on fiat-only orders.
+        payCurrency:
+          type: string
+          description: Crypto currency code (e.g. `BTC`). Absent on fiat-only orders.
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            The hosted checkout's expiry. Absent when the provider issued none.
+            This is a checkout expiry, NOT a coin expiry (D-PAY-04).
+
+    PaymentOrdersPage:
+      type: object
+      description: |
+        Body of `GET /v1/payments/orders` — one keyset page of the caller's
+        orders, plus the cursor for the next page.
+
+        OWNER-SCOPED: the list is resolved from the PASETO-validated user id. No
+        `user_id` parameter exists, and one supplied anyway is ignored.
+
+        An account with no orders gets `{"orders": [], "nextCursor": null}` —
+        never a 404 and never `orders: null`. "You have not bought anything yet"
+        is a valid displayable state.
+      required: [orders, nextCursor]
+      properties:
+        orders:
+          type: array
+          items: { $ref: "#/components/schemas/PaymentOrder" }
+          description: |
+            The page of orders, newest first (`created_at DESC, id DESC`). Always
+            an array, never null, so the client can map over it unguarded.
+        nextCursor:
+          type: string
+          nullable: true
+          description: |
+            Opaque cursor for the next page, or `null` when the list is
+            exhausted.
+
+            `null` is emitted EXACTLY when no further row exists (the
+            notifications/social envelope convention), so the client stops on
+            `null` rather than on a short page. Pass it back as the `cursor`
+            query parameter; do not parse or construct one. A cursor this service
+            did not mint is rejected as a `400`, never treated as page 1.
 
     CoinPurchaseRequest:
       type: object
@@ -6979,6 +7125,72 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  # ---- Authenticated: the OPT-IN content update (Option D) -------------
+  #
+  # THE ONLY WRITER of `payload_version_acquired` after purchase. No background
+  # job advances it, and no read path does either: the library read reports
+  # `updateAvailable` as an OFFER, and this POST is how the buyer accepts it.
+  /v1/marketplace/library/{entryId}/update:
+    parameters:
+      - name: entryId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+        description: The OWNERSHIP row id (the `entryId` the library returned).
+    post:
+      tags: [Marketplace]
+      operationId: updateMarketplaceLibraryEntry
+      summary: Opt in to the newest approved version of owned content
+      description: |
+        The buyer's EXPLICIT opt-in to the newest MODERATOR-APPROVED version of
+        content they already own (Option D). Their `payloadVersion` is frozen at
+        purchase by default; calling this advances it to the listing's
+        `served_version` — the version a moderator approved.
+
+        THIS IS NOT A PURCHASE. No coins move, no ledger row is written, and
+        `pricePaid`, `acquiredAt`, `source` and `hiddenAt` are unchanged. It is a
+        receipt annotation: "give me the newest approved copy of what I already
+        own", free.
+
+        The target is `served_version`, NEVER `payloadVersion` — the latter is
+        what the creator last uploaded and may be pending review or rejected.
+
+        Idempotent and forward-only: calling it when already current returns 200
+        with `updateAvailable: false` and writes nothing; it can never move the
+        buyer to an older version. A removed or delisted listing can still be
+        updated, because the buyer already owns the content.
+
+        Statuses: unknown id → 404; somebody else's entry → 403 (the row exists
+        and the caller is authenticated, so the request is forbidden rather than
+        fictional).
+      security:
+        - apiKey: []
+        - paseto: []
+      servers:
+        - url: https://beta.cloud.soulbits.app
+        - url: https://cloud.soulbits.app
+      responses:
+        "200":
+          description: |
+            The post-request state. `updateAvailable` is false once the caller is
+            current; it is also false (with no write) when they were already
+            current.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LibraryUpdateResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: The entry belongs to somebody else.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: No such entry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   # ---- Authenticated: creator earnings (phase 09.2) --------------------
   #
   # CREATOR-SCOPED BY CONSTRUCTION. Neither path accepts a creator id anywhere:
@@ -10077,6 +10289,134 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CatalogProduct" }
         "404": { $ref: "#/components/responses/StandardError" }
+
+  /v1/payments/orders:
+    get:
+      tags: [Payments]
+      summary: List the caller's orders
+      description: |
+        One keyset page of the authenticated caller's orders, newest first.
+
+        THE SERVER OWNS ORDER HISTORY. Before this endpoint the only order read
+        was the single-order path below, which requires already knowing the ref
+        — so a browser had to remember every ref in `localStorage` and re-fetch
+        them one at a time. That meant a new device saw no history at all, and
+        clearing site data lost pending orders the user had actually paid for.
+        This read removes that failure mode: the list comes from the account,
+        not from the browser.
+
+        OWNER-SCOPED. The list is resolved from the PASETO-validated user id and
+        there is no `user_id` parameter (T-09-04-04). A cursor minted while
+        looking at another account is meaningless: the query is scoped by
+        `user_id`, so it can only page through the caller's own rows.
+
+        ORDERING IS DETERMINISTIC: `created_at DESC, id DESC`. The `id` tiebreak
+        is not decoration — two orders can share a timestamp, and without a total
+        order two pages of this read could return the same row twice while
+        skipping another.
+
+        `expired` orders ARE included. A lapsed order is the input to the wallet's
+        Re-checkout action, so filtering it out would silently remove the only
+        retry path for a purchase the user intended to make.
+
+        Each element is the SAME `PaymentOrder` projection the single-order read
+        emits — one schema, no fork — so the two reads can never disagree.
+      operationId: listPaymentOrders
+      security:
+        - paseto: []
+      servers:
+        - url: https://beta.cloud.soulbits.app
+        - url: https://cloud.soulbits.app
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+          description: |
+            Page size. Defaults to 20 and is bounded to 1..100.
+
+            OUT OF RANGE IS REJECTED (400 `invalid_limit`), not clamped: unlike
+            the wallet history read, a client asking for `0` or `101` is
+            confused, and silently substituting a number makes that invisible.
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+          description: |
+            The opaque `nextCursor` from a previous page. Omit for the first page.
+
+            An unparseable cursor is a `400 invalid_cursor` rather than a silent
+            restart from page 1 — a silent restart would show page 1 forever while
+            looking like duplicated data.
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [pending, confirming, paid, failed, expired, under_review, refunded]
+          description: |
+            Optional single-value filter. Any other value is a `400
+            invalid_status`: an unknown status can never match a row, so a 200
+            with an empty list would read as "you have no orders".
+      responses:
+        "200":
+          description: One page of the caller's orders, plus the cursor for the next page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentOrdersPage" }
+        "400":
+          description: |
+            `invalid_limit` (limit outside 1..100, or non-numeric), `invalid_cursor`
+            (the cursor was not minted by this service), or `invalid_status`
+            (unknown status filter).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/payments/orders/{ref}:
+    get:
+      tags: [Payments]
+      summary: Read one order's state
+      description: |
+        The state of ONE order, scoped to the authenticated owner.
+
+        This is the ONLY source of truth about whether a payment succeeded: a
+        provider return URL carrying "success" is a hint to start polling, never
+        evidence of payment (T-09-10-02).
+
+        A ref belonging to another user answers `404`, not `403`, so the response
+        does not confirm existence (T-09-04-04). An unknown ref answers `404` for
+        the same reason — the two are deliberately indistinguishable.
+
+        The response is one `PaymentOrder` — the SAME schema every element of the
+        list read takes. To page through history, use `GET /v1/payments/orders`.
+      operationId: getPaymentOrder
+      security:
+        - paseto: []
+      servers:
+        - url: https://beta.cloud.soulbits.app
+        - url: https://cloud.soulbits.app
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          description: The provider-side order reference.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The order, scoped to the caller.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentOrder" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: No such order for this caller — unknown ref and another user's ref are the same answer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /v1/payments/coin-subs:
     post:
